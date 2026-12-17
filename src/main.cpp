@@ -1,5 +1,5 @@
 // ogccdb-gen: builds an OGC CDB 1.3 data store from GeoTIFF/DEM and RGB
-// GeoTIFF inputs, and lists and checks its tiles. Built on the ogccdb-core library.
+// GeoTIFF inputs and GIS vector files, and lists and checks its tiles. Built on the ogccdb-core library.
 
 #include <stdexcept>
 #include <algorithm>
@@ -24,9 +24,14 @@
 #include "ogccdb/cdb13/store.hpp"
 #include "ogccdb/cdb13/tile.hpp"
 #include "ogccdb/cdb13/tile_path.hpp"
+#include "ogccdb/cdb13/vector.hpp"
+
+#include "cli.hpp"
+#include "vectors.hpp"
 
 namespace fs = std::filesystem;
 using namespace ogccdb::cdb13;
+using namespace ogccdb_gen;
 
 namespace {
 
@@ -38,9 +43,9 @@ constexpr std::string_view kUsage =
     "                   [--elevation-min-lod N] [--elevation-max-lod N] [--elevation-resampling R]\n"
     "                   [--imagery-min-lod N] [--imagery-max-lod N] [--imagery-resampling R]\n"
     "                   [--quality 1..100] [--extent W,S,E,N] [--no-fill] [--comment TEXT]\n"
-    "  ogccdb-gen list <cdb> [--dataset 1|4] [--lod N]\n"
-    "  ogccdb-gen info <cdb> [--dataset 1|4] [--lod N]\n"
-    "  ogccdb-gen check <cdb> [--dataset 1|4] [--lod N]\n"
+    "  ogccdb-gen list <cdb> [--dataset N] [--lod N]\n"
+    "  ogccdb-gen info <cdb> [--dataset N] [--lod N]\n"
+    "  ogccdb-gen check <cdb> [--dataset N] [--lod N]\n"
     "\n"
     "build creates the CDB Version <cdb> (Metadata/Version.xml) if it does not exist yet,\n"
     "then imports the Elevation and Imagery sources into it. Repeat --elevation or\n"
@@ -66,35 +71,9 @@ constexpr std::string_view kUsage =
     "<cdb> holds.\n"
     "check reads every file under <cdb>/Tiles and prints one line per problem: a path\n"
     "that is not a CDB tile path, a tile that cannot be read (format, size, channels,\n"
-    "data type), or a tile whose parent at the LOD above is missing (CDB 1.3 Vol 1\n"
-    "§7.1.2.2 Requirement 15). It exits with 1 if it finds a problem.\n";
-
-struct UsageError : std::runtime_error {
-    using std::runtime_error::runtime_error;
-};
-
-int to_int(const std::string& flag, const std::string& v) {
-    std::size_t end = 0;
-    int n = 0;
-    try {
-        n = std::stoi(v, &end);
-    } catch (const std::exception&) {
-        end = 0;
-    }
-    if (end == 0 || end != v.size()) throw UsageError(flag + " needs an integer, got '" + v + "'");
-    return n;
-}
-
-GeoExtent to_extent(const std::string& v) {
-    double w = 0, s = 0, e = 0, n = 0;
-    char c1 = 0, c2 = 0, c3 = 0, rest = 0;
-    std::istringstream in(v);
-    in.imbue(std::locale::classic());
-    if (!(in >> w >> c1 >> s >> c2 >> e >> c3 >> n) || c1 != ',' || c2 != ',' || c3 != ',' ||
-        in >> rest || !(w < e && s < n))
-        throw UsageError("--extent needs W,S,E,N in degrees with W < E and S < N, got '" + v + "'");
-    return GeoExtent{s, w, n, e};
-}
+    "data type, vector shapes and attributes), or a raster tile whose parent at the LOD\n"
+    "above is missing (CDB 1.3 Vol 1 §7.1.2.2 Requirement 15; a missing vector tile is\n"
+    "an empty one). It exits with 1 if it finds a problem.\n";
 
 Resampling to_resampling(const std::string& v) {
     if (v == "nearest") return Resampling::nearest;
@@ -294,6 +273,22 @@ int info(const fs::path& cdb, const std::vector<std::string>& args) {
     return 0;
 }
 
+bool is_vector_dataset(int dataset) {
+    for (int d : {kGSFeature, kGTFeature, kGeoPolitical, kRoadNetwork, kRailRoadNetwork, kPowerLineNetwork,
+                  kHydrographyNetwork})
+        if (d == dataset) return true;
+    return false;
+}
+
+// The vector component whose feature Shapefile (.shp) `f` is; nullopt otherwise.
+std::optional<VectorComponent> vector_component(const TileFile& f) {
+    for (FeatureKind k : {FeatureKind::point, FeatureKind::lineal, FeatureKind::polygon}) {
+        const VectorComponent c{f.dataset, f.selector1, k};
+        if (is_valid(c) && f == vector_feature_file(f.tile, c)) return c;
+    }
+    return std::nullopt;
+}
+
 // Problems in the files under <cdb>/Tiles: paths that are not tile paths, and
 // tiles the ogccdb-core readers reject. The readers apply the CDB rules on
 // format, raster size, channels and data type.
@@ -331,9 +326,12 @@ int check(const fs::path& cdb, const std::vector<std::string>& args) {
         checked.emplace_back(rel, f);
         try {
             const ImageryComponent c{f.selector1, f.selector2};
+            const std::optional<VectorComponent> v = vector_component(f);
             if (f == elevation_file(f.tile)) store.read_elevation(f.tile);
             else if (f.dataset == kImagery && is_valid(c) && f == imagery_file(f.tile, c))
                 store.read_imagery(f.tile, c);
+            else if (v) store.read_vector(f.tile, *v);
+            else if (is_vector_dataset(f.dataset)) continue;  // .shx, .dbf: read with their .shp
             else {
                 ++skipped;
                 continue;
@@ -353,6 +351,10 @@ int check(const fs::path& cdb, const std::vector<std::string>& args) {
     // CDB 1.3 Vol 1 §7.1.2.2 Requirement 15: the LOD hierarchy of a geocell is
     // complete, so every tile finer than LOD -10 has its parent (§7.1.2.3).
     for (const auto& [rel, f] : checked) {
+        // A missing vector tile is an empty one (CDB 1.3 Vol 1 §10.7.3.1, §10.7.3.2
+        // and the Default Read/Write Value of each vector dataset): coarser tiles
+        // without features have no files.
+        if (is_vector_dataset(f.dataset)) continue;
         const auto parent = parent_tile(f.tile);
         if (!parent) continue;
         TileFile p = f;
@@ -374,7 +376,7 @@ int main(int argc, char** argv) {
     const std::vector<std::string> args(argv + 1, argv + argc);
     try {
         if (args.size() == 1 && (args[0] == "-h" || args[0] == "--help")) {
-            std::cout << kUsage;
+            std::cout << kUsage << "\n" << kVectorsUsage;
             return 0;
         }
         if (args.size() < 2) throw UsageError("missing command or CDB folder");
@@ -383,9 +385,10 @@ int main(int argc, char** argv) {
         if (args[0] == "list") return list(args[1], rest);
         if (args[0] == "info") return info(args[1], rest);
         if (args[0] == "check") return check(args[1], rest);
+        if (args[0] == "vectors") return vectors(args[1], rest);
         throw UsageError("unknown command " + args[0]);
     } catch (const UsageError& e) {
-        std::cerr << "ogccdb-gen: " << e.what() << "\n" << kUsage;
+        std::cerr << "ogccdb-gen: " << e.what() << "\n" << kUsage << "\n" << kVectorsUsage;
         return 2;
     } catch (const std::exception& e) {
         std::cerr << "ogccdb-gen: " << e.what() << "\n";

@@ -52,3 +52,41 @@ of the geocell's tiles were written, and how much of each geocell the area cover
 For an area smaller than a geocell, the summary marks the geocell and its LODs as partial.
 Where the sources cover only part of a tile, ogccdb-gen fills the rest with the dataset
 default value (see the main README).
+
+# Vector data from an open street map
+
+`build_vectors.py` adds roads, railways, power lines, rivers and canals, buildings,
+masts, chimneys, wind turbines, trees and forests from an open crowd-sourced street-map
+extract to a CDB store, with `ogccdb-gen vectors`. It cuts the area out of the extract
+once (`out/vectors/area.gpkg`), picks each group with SQL into `out/vectors/vectors.gpkg`,
+and then runs `ogccdb-gen vectors` and `ogccdb-gen check`.
+
+## Config
+
+Copy `vectors.template.json` to a file outside the repository and fill in:
+
+- `area`: the area in degrees, e.g. a whole geocell.
+- `source.url`: a regional extract in `.pbf` or `.osm` XML (downloaded once into
+  `out/vectors/`), or `source.file` for one already on disk.
+- `source.attribution`: the credit line the data license requires. The script writes it to
+  `out/vectors/ATTRIBUTION.txt` and prints it; show it wherever the data is shown.
+- `groups`: one entry per kind of feature. `layer` (`points`, `lines` or
+  `multipolygons`) and `where` pick the features; tags the GDAL driver has no column for
+  are read with `hstore_get_value(other_tags, 'key')`. `size`, `height` and `name` are SQL
+  expressions for the Significant Size in metres (line width, point model size; polygons
+  need none), the height (HGT) and the name (LNAM). `dataset`, `selector1`, `facc` and
+  `fsc` say where the group goes in the CDB (see the main README).
+
+The template's feature codes follow the DIGEST FACC 2.1 list; check them against the
+`Feature_Data_Dictionary.xml` of the CDB you work with.
+
+## Run
+
+```bash
+python3 sample_data/build_vectors.py --config ../vectors.json --cdb out/sample/CDB
+```
+
+Options: `--gen` (path to ogccdb-gen), `--work` (default `out/vectors`), `--only roads
+buildings` (some groups), `--force` (cut the area again). A whole geocell around a
+large city holds hundreds of thousands of buildings; the import then takes minutes and
+writes many tiles down to `max_lod`.

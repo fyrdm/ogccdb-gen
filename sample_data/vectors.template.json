@@ -1,0 +1,102 @@
+{
+  "area": {
+    "west": 32.0,
+    "south": 39.0,
+    "east": 33.0,
+    "north": 40.0,
+    "note": "Geocell N39 E032, whole."
+  },
+  "source": {
+    "description": "open crowd-sourced street map, regional extract (.pbf or .osm XML)",
+    "url": "",
+    "attribution": ""
+  },
+  "max_lod": 12,
+  "groups": [
+    {
+      "id": "roads",
+      "layer": "lines",
+      "where": "highway IN ('motorway','motorway_link','trunk','trunk_link','primary','primary_link','secondary','secondary_link','tertiary','tertiary_link','unclassified','residential','living_street','service','track','road')",
+      "size": "COALESCE(CAST(hstore_get_value(other_tags,'width') AS REAL), CAST(hstore_get_value(other_tags,'lanes') AS REAL) * 3.5, CASE WHEN highway LIKE 'motorway%' THEN 25 WHEN highway LIKE 'trunk%' THEN 20 WHEN highway LIKE 'primary%' THEN 12 WHEN highway LIKE 'secondary%' THEN 10 WHEN highway LIKE 'tertiary%' THEN 8 WHEN highway IN ('service','track') THEN 4 ELSE 6 END)",
+      "name": "name",
+      "dataset": 201, "selector1": 2, "facc": "AP030"
+    },
+    {
+      "id": "railways",
+      "layer": "lines",
+      "where": "railway IN ('rail','light_rail','narrow_gauge','tram','subway')",
+      "size": "4",
+      "name": "name",
+      "dataset": 202, "selector1": 2, "facc": "AN010"
+    },
+    {
+      "id": "power_lines",
+      "layer": "lines",
+      "where": "hstore_get_value(other_tags,'power') IN ('line','minor_line')",
+      "size": "CASE hstore_get_value(other_tags,'power') WHEN 'line' THEN 20 ELSE 8 END",
+      "dataset": 203, "selector1": 2, "facc": "AT030"
+    },
+    {
+      "id": "rivers",
+      "layer": "lines",
+      "where": "waterway IN ('river','stream')",
+      "size": "COALESCE(CAST(hstore_get_value(other_tags,'width') AS REAL), CASE waterway WHEN 'river' THEN 20 ELSE 3 END)",
+      "name": "name",
+      "dataset": 204, "selector1": 2, "facc": "BH140"
+    },
+    {
+      "id": "canals",
+      "layer": "lines",
+      "where": "waterway IN ('canal','drain','ditch')",
+      "size": "COALESCE(CAST(hstore_get_value(other_tags,'width') AS REAL), CASE waterway WHEN 'canal' THEN 8 ELSE 2 END)",
+      "name": "name",
+      "dataset": 204, "selector1": 2, "facc": "BH020"
+    },
+    {
+      "id": "buildings",
+      "layer": "multipolygons",
+      "where": "building IS NOT NULL",
+      "height": "COALESCE(CAST(hstore_get_value(other_tags,'height') AS REAL), CAST(hstore_get_value(other_tags,'building:levels') AS REAL) * 3)",
+      "name": "name",
+      "dataset": 100, "selector1": 1, "facc": "AL015"
+    },
+    {
+      "id": "masts",
+      "layer": "points",
+      "where": "man_made IN ('mast','tower','communications_tower')",
+      "size": "COALESCE(CAST(hstore_get_value(other_tags,'height') AS REAL), 30)",
+      "height": "CAST(hstore_get_value(other_tags,'height') AS REAL)",
+      "name": "name",
+      "dataset": 100, "selector1": 1, "facc": "AT080"
+    },
+    {
+      "id": "chimneys",
+      "layer": "points",
+      "where": "man_made = 'chimney'",
+      "size": "COALESCE(CAST(hstore_get_value(other_tags,'height') AS REAL), 40)",
+      "height": "CAST(hstore_get_value(other_tags,'height') AS REAL)",
+      "dataset": 100, "selector1": 1, "facc": "AF010"
+    },
+    {
+      "id": "wind_turbines",
+      "layer": "points",
+      "where": "hstore_get_value(other_tags,'generator:source') = 'wind'",
+      "size": "COALESCE(CAST(hstore_get_value(other_tags,'height') AS REAL), 100)",
+      "height": "CAST(hstore_get_value(other_tags,'height') AS REAL)",
+      "dataset": 100, "selector1": 1, "facc": "AJ051"
+    },
+    {
+      "id": "trees",
+      "layer": "points",
+      "where": "hstore_get_value(other_tags,'natural') = 'tree'",
+      "size": "8",
+      "dataset": 101, "selector1": 2, "facc": "EC030"
+    },
+    {
+      "id": "forests",
+      "layer": "multipolygons",
+      "where": "landuse = 'forest' OR \"natural\" = 'wood'",
+      "dataset": 101, "selector1": 2, "facc": "EC030"
+    }
+  ]
+}

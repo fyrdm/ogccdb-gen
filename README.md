@@ -2,7 +2,8 @@
 
 Command-line generator of [OGC CDB](https://www.ogc.org/standard/cdb/) 1.3 data
 stores. It cuts GeoTIFF/DEM and imagery inputs into CDB geocells, tiles and LODs
-(Elevation and Imagery datasets) and writes the CDB metadata. Built on the
+(Elevation and Imagery datasets), imports GIS vector files into the vector
+datasets, and writes the CDB metadata. Built on the
 ogccdb-core C++17 library. License: MIT.
 
 > Status: early development.
@@ -55,7 +56,7 @@ Ubuntu 24.04. ogccdb-core and its QGIS script come from
 ogccdb-gen build out/CDB --elevation dem_tiles/ --imagery scene1.tif --imagery drone.tif
 ogccdb-gen list out/CDB --dataset 4 --lod 3
 ogccdb-gen info out/CDB          # tiles per dataset, LOD and geocell, e.g. "L03  N47E008  64 of 64 tiles"
-ogccdb-gen check out/CDB         # reads every tile; one line per bad path, unreadable tile or missing parent
+ogccdb-gen check out/CDB         # reads every tile; one line per bad path, unreadable tile or missing raster parent
 ogccdb-gen --help
 ```
 
@@ -81,11 +82,37 @@ ogccdb-gen --help
   pixel, so a 1° DEM whose edge posts lie on the geocell lines builds its own
   geocell, not its neighbours. With `--extent`, every tile in the extent is built.
 
+### Vector data
+
+```bash
+ogccdb-gen vectors out/CDB \
+  --source roads.gpkg --dataset 201 --selector1 2 --facc AP030 --size 6 --size-from width --name-from name \
+  --source buildings.gpkg --dataset 100 --selector1 1 --facc AL015 --height-from height
+```
+
+- `vectors` reads GIS vector files (any format and CRS GDAL reads) into the vector
+  datasets 100 GSFeature, 101 GTFeature, 102 GeoPolitical and the networks 201 roads,
+  202 railways, 203 power lines, 204 rivers. Each `--source` starts a group; the
+  options after it apply to it. `--layer` and `--where` pick features.
+- `--dataset` and `--selector1` name the dataset component (CDB 1.3 Vol 1 Tables
+  5-24 to 5-30), `--facc`/`--fsc` the feature code. Points, lines and polygons go
+  to their own files; a component takes only the kinds the spec allows (a road
+  network has lines only).
+- `--size` (metres) is the Significant Size: a line's width, a point's model size;
+  `--size-from` reads it per feature. It sets the coarsest LOD showing the feature
+  (CDB 1.3 Vol 1 §10.7.1.9.1); `--max-lod` (default 12) is the finest. Polygons
+  take their size from their shape.
+- FACC and FSC go to the class-level file (CNAM `<FACC>_<FSC>`); width (WGP),
+  `--height-from` (HGT) and `--name-from` (LNAM) go with each feature.
+- Groups that share a dataset component are written together, and their tiles
+  replace those in the store. Coarse tiles without features have no files: a
+  missing vector tile is an empty one.
+
 `sample_data/` builds a small sample store from open global data; see its README.
 
 ## Build
 
-Needs CMake ≥ 3.20, a C++17 compiler and ogccdb-core 0.4.
+Needs CMake ≥ 3.20, a C++17 compiler and ogccdb-core 0.5.
 
 With ogccdb-core installed to a prefix (it needs GDAL, pugixml and, for the tests,
 GTest from system packages):
