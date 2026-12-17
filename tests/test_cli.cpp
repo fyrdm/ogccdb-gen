@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 #include <ogr_spatialref.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdlib>
@@ -12,10 +13,13 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <set>
+#include <variant>
 #include <vector>
 
 #include "ogccdb/cdb13/lod.hpp"
 #include "ogccdb/cdb13/store.hpp"
+#include "ogccdb/cdb13/vector.hpp"
 
 using namespace ogccdb::cdb13;
 namespace fs = std::filesystem;
@@ -101,11 +105,12 @@ protected:
     // one tile of N10E010 per dataset and LOD -10..-2, holding the inputs.
     void expect_built(const Store& store) {
         const std::size_t lods = kFinestLod - kMinLod + 1;
-        // The single LOD -10 post of a geocell sits on its north-west corner, so
-        // the source also covers N09E010, N09E011 and N10E011 at that LOD, and
-        // part of them at finer LODs: their Elevation tiles are written filled.
-        EXPECT_EQ(store.list_tiles().size(), 2 * lods + 3 * lods);
-        EXPECT_EQ(store.list_tiles({kElevation, kMinLod, std::nullopt}).size(), 4u);
+        // The source reaches 0.25 degrees into the 8 geocells around N10E010, so
+        // their tiles are written filled with the default value: at fine LODs
+        // because they are partly covered, at coarse ones as parents of those
+        // (CDB 1.3 Vol 1 §7.1.2.2 Requirement 15).
+        EXPECT_EQ(store.list_tiles().size(), 2 * 9 * lods);
+        EXPECT_EQ(store.list_tiles({kElevation, kMinLod, std::nullopt}).size(), 9u);
         const auto all = store.list_tiles({std::nullopt, std::nullopt, extent(kCell)});
         ASSERT_EQ(all.size(), 2 * lods);
         for (std::size_t k = 0; k < all.size(); ++k) {
@@ -164,7 +169,9 @@ TEST_F(GenTest, BuildAndList) {
     expect_built(store);
 
     ASSERT_EQ(run("list " + cdb + " --dataset 4 --lod -2"), 0);
-    EXPECT_EQ(read_text(out()), relative_path(imagery_file({kCell, -2, 0, 0})) + "\n");
+    const std::string listed = read_text(out());
+    EXPECT_EQ(std::count(listed.begin(), listed.end(), '\n'), 9);
+    EXPECT_NE(listed.find(relative_path(imagery_file({kCell, -2, 0, 0})) + "\n"), std::string::npos) << listed;
     EXPECT_NE(run("list \"" + (dir_ / "missing").string() + "\""), 0);
     EXPECT_NE(run("build " + cdb + " --max-lod x"), 0);
     fs::create_directories(dir_ / "empty");
@@ -200,9 +207,12 @@ TEST_F(GenTest, FillAndNoFill) {
     const std::string dem = " --elevation \"" + make_dem().string() + "\"";
     const std::size_t lods = kFinestLod - kMinLod + 1;
     ASSERT_EQ(run("build \"" + root_.string() + "\"" + dem), 0) << read_text(out());
-    EXPECT_NE(read_text(out()).find("Elevation: " + std::to_string(4 * lods) + " tiles written (LC10 to LC02), " +
-                                    std::to_string(3 * (lods - 1)) +
-                                    " of them partly covered and filled with the default value (LC09 to LC02)\n"),
+    // All tiles of the 8 geocells around N10E010 are filled, except the LOD -10
+    // tiles of N09E010, N09E011 and N10E011: their single post, on the
+    // north-west corner, lies in the source.
+    EXPECT_NE(read_text(out()).find("Elevation: " + std::to_string(9 * lods) + " tiles written (LC10 to LC02), " +
+                                    std::to_string(8 * lods - 3) +
+                                    " of them partly covered and filled with the default value (LC10 to LC02)\n"),
               std::string::npos)
         << read_text(out());
     // N10E011 at LOD -2: the source reaches 0.25 degrees into it from the
@@ -317,4 +327,67 @@ TEST_F(GenTest, Check) {
                                     ": parent tile " + l0 + " is missing (Requirement 15)\n" + r1 +
                                     ": parent tile " + l0 + " is missing (Requirement 15)\n" +
                                     "1 tiles read, 4 problems\n");
+}
+
+// vectors imports GIS features into vector tiles, with class-level FACC/FSC and
+// instance-level WGP, HGT and LNAM; check reads them back.
+TEST_F(GenTest, Vectors) {
+    const std::string cdb = "\"" + root_.string() + "\"";
+    const fs::path src = dir_ / "src" / "features.geojson";
+    std::ofstream(src) << R"({"type":"FeatureCollection","features":[
+{"type":"Feature","properties":{"kind":"road","width":"12 m","name":"Main road","height":null},
+ "geometry":{"type":"LineString","coordinates":[[10.1,10.1],[10.9,10.6]]}},
+{"type":"Feature","properties":{"kind":"road","width":null,"name":null,"height":null},
+ "geometry":{"type":"LineString","coordinates":[[10.2,10.2],[10.21,10.25]]}},
+{"type":"Feature","properties":{"kind":"building","width":null,"name":"School","height":"15"},
+ "geometry":{"type":"Polygon","coordinates":[[[10.5,10.5],[10.5005,10.5],[10.5005,10.5004],[10.5,10.5004],[10.5,10.5]]]}},
+{"type":"Feature","properties":{"kind":"mast","width":null,"name":null,"height":40},
+ "geometry":{"type":"Point","coordinates":[10.55,10.55]}}
+]})";
+    const std::string s = " --source \"" + src.string() + "\"";
+    ASSERT_EQ(run("vectors " + cdb + s + " --where \"kind = 'road'\" --dataset 201 --selector1 2 --facc AP030" +
+                  " --size 4 --size-from width --name-from name" + s +
+                  " --where \"kind <> 'road'\" --dataset 100 --selector1 1 --facc AL015 --height-from height" +
+                  " --name-from name --max-lod 8"),
+              0)
+        << read_text(out());
+    const std::string text = read_text(out());
+    // The mast is a point without a size.
+    EXPECT_NE(text.find(": 1 features, 1 left out (no size; give --size)\n"), std::string::npos) << text;
+    EXPECT_NE(text.find("RoadNetwork (D201 S002 T003, lines): 2 features in "), std::string::npos) << text;
+    EXPECT_NE(text.find("GSFeature (D100 S001 T005, polygons): 1 features in 1 tiles (L00 to L00)\n"),
+              std::string::npos)
+        << text;
+
+    const Store store = Store::open(root_);
+    // The building's footprint is about 62 m across: LOD 0 (CDB 1.3 Vol 1 §8.3.6 Table 3-1).
+    const VectorComponent buildings{kGSFeature, 1, FeatureKind::polygon};
+    const auto b = store.read_vector({kCell, 0, 0, 0}, buildings);
+    ASSERT_TRUE(b);
+    ASSERT_EQ(b->features.size(), 1u);
+    EXPECT_EQ(b->fields.size(), 3u);  // CNAM, HGT, LNAM
+    EXPECT_EQ(std::get<std::string>(b->features[0].values[0]), "AL015_000");
+    EXPECT_DOUBLE_EQ(std::get<double>(b->features[0].values[1]), 15.0);
+    EXPECT_EQ(std::get<std::string>(b->features[0].values[2]), "School");
+    ASSERT_EQ(b->classes.size(), 1u);
+    EXPECT_EQ(std::get<std::string>(b->classes[0][1]), "AL015");
+    EXPECT_EQ(std::get<std::int64_t>(b->classes[0][2]), 0);
+
+    // Roads: the main road takes its width from the column, the track gets --size.
+    std::set<double> widths;
+    for (const TileFile& f : store.list_tiles({kRoadNetwork, std::nullopt, std::nullopt})) {
+        if (f.extension != "shp") continue;
+        const auto t = store.read_vector(f.tile, {kRoadNetwork, 2, FeatureKind::lineal});
+        ASSERT_TRUE(t);
+        for (const VectorFeature& v : t->features) widths.insert(std::get<double>(v.values[1]));
+    }
+    EXPECT_EQ(widths, (std::set<double>{4.0, 12.0}));
+
+    ASSERT_EQ(run("check " + cdb), 0) << read_text(out());
+
+    EXPECT_NE(run("vectors " + cdb), 0);
+    EXPECT_NE(run("vectors " + cdb + " --dataset 100" + s), 0);                            // before --source
+    EXPECT_NE(run("vectors " + cdb + s + " --dataset 4 --selector1 1 --facc AL015"), 0);  // not vectors
+    EXPECT_NE(run("vectors " + cdb + s + " --dataset 100 --selector1 1"), 0);             // no --facc
+    EXPECT_NE(run("vectors " + cdb + s + " --dataset 100 --selector1 1 --facc AL015 --size 0"), 0);
 }

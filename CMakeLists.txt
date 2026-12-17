@@ -15,7 +15,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # While ogccdb-core is 0.x, a minor release may change its API: 0.2 accepts 0.2.z only.
 find_package(ogccdb-core 0.4 CONFIG REQUIRED)
 
-add_executable(ogccdb-gen src/main.cpp)
+add_executable(ogccdb-gen src/main.cpp src/vectors.cpp)
 target_link_libraries(ogccdb-gen PRIVATE ogccdb::core)
 target_compile_options(ogccdb-gen PRIVATE
   $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic>
