@@ -210,7 +210,9 @@ int vectors(const fs::path& cdb, const std::vector<std::string>& args) {
             b.features.push_back(std::move(p));
             ++taken;
         }
-        std::cout << g.file.string() << ": " << taken << " features";
+        std::cout << g.file.string();
+        if (!g.read.layer.empty()) std::cout << " (" << g.read.layer << ")";
+        std::cout << ": " << taken << " features";
         if (wrong_kind) std::cout << ", " << wrong_kind << " left out (kind not used by this dataset component)";
         if (no_size) std::cout << ", " << no_size << " left out (no size; give --size)";
         if (src.skipped) std::cout << ", " << src.skipped << " left out (no geometry, or mixed kinds)";
