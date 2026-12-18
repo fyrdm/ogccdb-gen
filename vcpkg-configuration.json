@@ -7,7 +7,7 @@
     {
       "kind": "git",
       "repository": "https://github.com/fyrdm/ogccdb-registry.git",
-      "baseline": "40c68a5946d618f9f9fc2ad4b9b1f10c573d0775",
+      "baseline": "0a061897f56cf88087a5519949fccea90bc3f1f4",
       "packages": ["ogccdb-core"]
     }
   ]
