@@ -61,6 +61,15 @@
       "dataset": 100, "selector1": 1, "facc": "AL015"
     },
     {
+      "id": "building_models",
+      "layer": "multipolygons",
+      "where": "building IS NOT NULL",
+      "height": "COALESCE(CAST(hstore_get_value(other_tags,'height') AS REAL), CAST(hstore_get_value(other_tags,'building:levels') AS REAL) * 3)",
+      "name": "name",
+      "model": "building",
+      "dataset": 100, "selector1": 1, "facc": "AL015"
+    },
+    {
       "id": "masts",
       "layer": "points",
       "where": "man_made IN ('mast','tower','communications_tower')",
@@ -89,7 +98,8 @@
       "id": "trees",
       "layer": "points",
       "where": "hstore_get_value(other_tags,'natural') = 'tree'",
-      "size": "8",
+      "height": "CAST(hstore_get_value(other_tags,'height') AS REAL)",
+      "model": "tree",
       "dataset": 101, "selector1": 2, "facc": "EC030"
     },
     {

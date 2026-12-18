@@ -9,6 +9,7 @@
 #include <exception>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <locale>
 #include <optional>
 #include <set>
@@ -21,6 +22,8 @@
 
 #include "ogccdb/cdb13/elevation_import.hpp"
 #include "ogccdb/cdb13/lod.hpp"
+#include "ogccdb/cdb13/model_archive.hpp"
+#include "ogccdb/cdb13/model_store.hpp"
 #include "ogccdb/cdb13/store.hpp"
 #include "ogccdb/cdb13/tile.hpp"
 #include "ogccdb/cdb13/tile_path.hpp"
@@ -73,7 +76,8 @@ constexpr std::string_view kUsage =
     "that is not a CDB tile path, a tile that cannot be read (format, size, channels,\n"
     "data type, vector shapes and attributes), or a raster tile whose parent at the LOD\n"
     "above is missing (CDB 1.3 Vol 1 §7.1.2.2 Requirement 15; a missing vector tile is\n"
-    "an empty one). It exits with 1 if it finds a problem.\n";
+    "an empty one), or a point whose model (MODL) is missing. It exits with 1 if it\n"
+    "finds a problem.\n";
 
 Resampling to_resampling(const std::string& v) {
     if (v == "nearest") return Resampling::nearest;
@@ -289,6 +293,74 @@ std::optional<VectorComponent> vector_component(const TileFile& f) {
     return std::nullopt;
 }
 
+bool is_model_dataset(int dataset) {
+    return dataset == kGSModelGeometry || dataset == kGSModelTexture || dataset == kGSModelDescriptor;
+}
+
+// Problems with the models that the points of `t` name (CDB 1.3 Vol 1
+// §10.7.1.1.1): a geotypical model must be in the GTModel library, a
+// geospecific one in the geometry archive of its MLOD tile, and MLOD not finer
+// than the point's tile (CDB 3.2 Vol 1 §5.7.1.3.38). `archives` caches the
+// model ids of the archives read so far.
+std::vector<std::string> model_problems(const Store& store, const VectorTile& t,
+                                        std::map<std::string, std::set<std::string>>& archives) {
+    std::vector<std::string> out;
+    if (t.component.kind != FeatureKind::point) return out;
+    const auto str = [](const std::optional<FieldValue>& v) {
+        const auto* s = v ? std::get_if<std::string>(&*v) : nullptr;
+        return s ? *s : std::string();
+    };
+    const auto num = [](const std::optional<FieldValue>& v) -> std::optional<std::int64_t> {
+        if (const auto* i = v ? std::get_if<std::int64_t>(&*v) : nullptr) return *i;
+        return std::nullopt;
+    };
+    for (std::size_t i = 0; i < t.features.size(); ++i) {
+        const std::string modl = str(attribute(t, i, "MODL"));
+        if (modl.empty() || t.features[i].points.empty()) continue;
+        const ModelId id{str(attribute(t, i, "FACC")), int(num(attribute(t, i, "FSC")).value_or(0)), modl};
+        const std::string what = "feature " + std::to_string(i) + ": model " + modl;
+        try {
+            if (str(attribute(t, i, "MODT")) == "T") {
+                if (!find_gtmodel(store.root(), id)) out.push_back(what + " is not in the GTModel library");
+                continue;
+            }
+            const auto mlod = num(attribute(t, i, "MLOD"));
+            if (!mlod) {
+                out.push_back(what + " has no MLOD");
+                continue;
+            }
+            if (*mlod > t.tile.lod) {
+                out.push_back(what + ": MLOD " + std::to_string(*mlod) + " is finer than the tile");
+                continue;
+            }
+            const Position& at = t.features[i].points.front();
+            const auto tile = tile_from_latlon(at.lat, at.lon, int(*mlod));
+            if (!tile) {
+                out.push_back(what + ": MLOD " + std::to_string(*mlod) + " is not a LOD");
+                continue;
+            }
+            TileFile f;
+            f.tile = *tile;
+            f.dataset = kGSModelGeometry;
+            f.selector1 = f.selector2 = 1;
+            f.extension = "flt";
+            const std::string key = relative_path(f);
+            auto it = archives.find(key);
+            if (it == archives.end()) {
+                std::set<std::string> names;
+                for (const GSModel& m : read_gsmodel_tile(store.root(), *tile))
+                    names.insert(gsmodel_file_name(f, m.id));
+                it = archives.emplace(key, std::move(names)).first;
+            }
+            if (!it->second.count(gsmodel_file_name(f, id)))
+                out.push_back(what + " is not in the " + lod_name(int(*mlod)) + " model archive");
+        } catch (const std::exception& e) {
+            out.push_back(what + ": " + e.what());
+        }
+    }
+    return out;
+}
+
 // Problems in the files under <cdb>/Tiles: paths that are not tile paths, and
 // tiles the ogccdb-core readers reject. The readers apply the CDB rules on
 // format, raster size, channels and data type.
@@ -312,6 +384,7 @@ int check(const fs::path& cdb, const std::vector<std::string>& args) {
     std::vector<std::pair<std::string, TileFile>> checked;
 
     std::size_t read = 0, skipped = 0, problems = 0;
+    std::map<std::string, std::set<std::string>> archives;
     for (const fs::path& path : paths) {
         const std::string rel = path.lexically_relative(store.root()).generic_string();
         const auto parsed = parse_path(rel);
@@ -330,8 +403,15 @@ int check(const fs::path& cdb, const std::vector<std::string>& args) {
             if (f == elevation_file(f.tile)) store.read_elevation(f.tile);
             else if (f.dataset == kImagery && is_valid(c) && f == imagery_file(f.tile, c))
                 store.read_imagery(f.tile, c);
-            else if (v) store.read_vector(f.tile, *v);
-            else if (is_vector_dataset(f.dataset)) continue;  // .shx, .dbf: read with their .shp
+            else if (v) {
+                if (const auto t = store.read_vector(f.tile, *v))
+                    for (const std::string& p : model_problems(store, *t, archives)) {
+                        std::cout << rel << ": " << p << "\n";
+                        ++problems;
+                    }
+            } else if (is_vector_dataset(f.dataset)) continue;  // .shx, .dbf: read with their .shp
+            else if (f.dataset == kGSModelGeometry) read_gsmodel_tile(store.root(), f.tile);
+            else if (is_model_dataset(f.dataset)) list_model_archive(path);
             else {
                 ++skipped;
                 continue;
@@ -354,7 +434,8 @@ int check(const fs::path& cdb, const std::vector<std::string>& args) {
         // A missing vector tile is an empty one (CDB 1.3 Vol 1 §10.7.3.1, §10.7.3.2
         // and the Default Read/Write Value of each vector dataset): coarser tiles
         // without features have no files.
-        if (is_vector_dataset(f.dataset)) continue;
+        // The same holds for model archives: a tile without models has none.
+        if (is_vector_dataset(f.dataset) || is_model_dataset(f.dataset)) continue;
         const auto parent = parent_tile(f.tile);
         if (!parent) continue;
         TileFile p = f;

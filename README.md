@@ -87,7 +87,9 @@ ogccdb-gen --help
 ```bash
 ogccdb-gen vectors out/CDB \
   --source roads.gpkg --dataset 201 --selector1 2 --facc AP030 --size 6 --size-from width --name-from name \
-  --source buildings.gpkg --dataset 100 --selector1 1 --facc AL015 --height-from height
+  --source buildings.gpkg --dataset 100 --selector1 1 --facc AL015 --height-from height \
+  --source buildings.gpkg --dataset 100 --selector1 1 --facc AL015 --height-from height --model building \
+  --source trees.gpkg --dataset 101 --selector1 2 --facc EC030 --height-from height --model tree
 ```
 
 - `vectors` reads GIS vector files (any format and CRS GDAL reads) into the vector
@@ -107,12 +109,25 @@ ogccdb-gen vectors out/CDB \
 - Groups that share a dataset component are written together, and their tiles
   replace those in the store. Coarse tiles without features have no files: a
   missing vector tile is an empty one.
+- `--model building` raises each polygon to a 3D building (walls and a flat roof,
+  OpenFlight) and writes a point at its origin to dataset 100 instead of the
+  polygon. The models go to the tile archives of datasets 300 (geometry) and 303
+  (descriptors) at the LOD of their size, finer where an archive would pass 32 MB
+  (CDB 1.3 Vol 1 §10.8.1.1). `--model tree` places one of a few tree models (4 to
+  40 m in 4 m steps, crown half the height) from the GTModel library at each point
+  of dataset 101. The height comes from `--height-from`, else `--levels-from` (3 m a
+  level), else `--default-height` (6 m buildings, 8 m trees).
+- Points with a model get MODL, MODT (`S` geospecific, `T` geotypical), MLOD (the
+  LOD of the model, never finer than the point's tile), AO1 0 (model Y axis north),
+  BSR and HGT (CDB 1.3 Vol 1 §10.7.1.1.1, §10.7.1.3). Models sit on the terrain at
+  their origin; building walls start at that height. `check` also reports points
+  whose model is missing.
 
 `sample_data/` builds a small sample store from open global data; see its README.
 
 ## Build
 
-Needs CMake ≥ 3.20, a C++17 compiler and ogccdb-core 0.5.
+Needs CMake ≥ 3.20, a C++17 compiler and ogccdb-core 0.6.
 
 With ogccdb-core installed to a prefix (it needs GDAL, pugixml and, for the tests,
 GTest from system packages):
