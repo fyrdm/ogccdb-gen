@@ -10,6 +10,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -18,6 +19,7 @@
 #include <vector>
 
 #include "ogccdb/cdb13/lod.hpp"
+#include "ogccdb/cdb13/model_store.hpp"
 #include "ogccdb/cdb13/store.hpp"
 #include "ogccdb/cdb13/vector.hpp"
 
@@ -390,4 +392,93 @@ TEST_F(GenTest, Vectors) {
     EXPECT_NE(run("vectors " + cdb + s + " --dataset 4 --selector1 1 --facc AL015"), 0);  // not vectors
     EXPECT_NE(run("vectors " + cdb + s + " --dataset 100 --selector1 1"), 0);             // no --facc
     EXPECT_NE(run("vectors " + cdb + s + " --dataset 100 --selector1 1 --facc AL015 --size 0"), 0);
+}
+
+// Buildings become 3D models placed by points; trees take models from the GTModel library.
+TEST_F(GenTest, VectorModels) {
+    const std::string cdb = "\"" + root_.string() + "\"";
+    const fs::path src = dir_ / "src" / "models.geojson";
+    std::ofstream(src) << R"({"type":"FeatureCollection","features":[
+{"type":"Feature","properties":{"kind":"building","height":"15","levels":null,"name":"School"},
+ "geometry":{"type":"Polygon","coordinates":[[[10.5,10.5],[10.5005,10.5],[10.5005,10.5004],[10.5,10.5004],[10.5,10.5]]]}},
+{"type":"Feature","properties":{"kind":"building","height":null,"levels":"4","name":null},
+ "geometry":{"type":"Polygon","coordinates":[[[10.51,10.51],[10.5101,10.51],[10.5101,10.5101],[10.51,10.5101],[10.51,10.51]]]}},
+{"type":"Feature","properties":{"kind":"building","height":null,"levels":null,"name":null},
+ "geometry":{"type":"Polygon","coordinates":[[[10.52,10.52],[10.52,10.52],[10.52,10.52],[10.52,10.52]]]}},
+{"type":"Feature","properties":{"kind":"mast","height":40,"levels":null,"name":null},
+ "geometry":{"type":"Point","coordinates":[10.55,10.55]}},
+{"type":"Feature","properties":{"kind":"tree","height":7,"levels":null,"name":null},
+ "geometry":{"type":"Point","coordinates":[10.6,10.6]}},
+{"type":"Feature","properties":{"kind":"tree","height":9,"levels":null,"name":null},
+ "geometry":{"type":"Point","coordinates":[10.61,10.6]}},
+{"type":"Feature","properties":{"kind":"tree","height":17,"levels":null,"name":null},
+ "geometry":{"type":"Point","coordinates":[10.62,10.6]}}
+]})";
+    const std::string s = " --source \"" + src.string() + "\"";
+    const std::string buildings = s + " --where \"kind = 'building'\" --dataset 100 --selector1 1 --facc AL015";
+    const std::string trees = s + " --where \"kind = 'tree'\" --dataset 101 --selector1 2 --facc EC030";
+    ASSERT_EQ(run("vectors " + cdb + buildings + " --model building --height-from height --levels-from levels" +
+                  " --name-from name" + s + " --where \"kind = 'mast'\" --dataset 100 --selector1 1 --facc AT080" +
+                  " --size 10 --height-from height" + trees + " --model tree --height-from height --max-lod 8"),
+              0)
+        << read_text(out());
+    const std::string text = read_text(out());
+    EXPECT_NE(text.find(": 2 features, 1 left out (footprint not usable)\n"), std::string::npos) << text;
+    EXPECT_NE(text.find("GSModelGeometry: 2 models in "), std::string::npos) << text;
+    EXPECT_NE(text.find("GSFeature (D100 S001 T001, points): 3 features in "), std::string::npos) << text;
+
+    // The points: MODL, MODT, MLOD and the rest after CNAM, HGT and LNAM.
+    const Store store = Store::open(root_);
+    std::map<std::string, std::pair<VectorTile, std::size_t>> by_modl;
+    std::size_t plain = 0;
+    for (int dataset : {kGSFeature, kGTFeature})
+        for (const TileFile& f : store.list_tiles({dataset, std::nullopt, std::nullopt})) {
+            if (f.extension != "shp") continue;
+            const auto t = store.read_vector(f.tile, {dataset, dataset == kGSFeature ? 1 : 2, FeatureKind::point});
+            ASSERT_TRUE(t);
+            for (std::size_t i = 0; i < t->features.size(); ++i) {
+                const auto modl = attribute(*t, i, "MODL");
+                const auto* m = modl ? std::get_if<std::string>(&*modl) : nullptr;
+                if (m && !m->empty()) by_modl.emplace(*m + "@" + std::to_string(f.tile.lod), std::make_pair(*t, i));
+                else ++plain;
+            }
+        }
+    EXPECT_EQ(plain, 1u);  // the mast
+    // School: 15 m, 62 x 44 m (LOD 0); the 4-level house: 12 m, 11 x 11 m.
+    std::map<std::string, double> heights;
+    for (const auto& [key, ti] : by_modl) {
+        const auto& [t, i] = ti;
+        const std::string modl = std::get<std::string>(*attribute(t, i, "MODL"));
+        const std::string modt = std::get<std::string>(*attribute(t, i, "MODT"));
+        const std::int64_t mlod = std::get<std::int64_t>(*attribute(t, i, "MLOD"));
+        EXPECT_LE(mlod, t.tile.lod) << key;
+        EXPECT_GT(std::get<double>(*attribute(t, i, "BSR")), 0.0) << key;
+        EXPECT_DOUBLE_EQ(std::get<double>(*attribute(t, i, "AO1")), 0.0) << key;
+        heights[modl] = std::get<double>(*attribute(t, i, "HGT"));
+        if (modt == "S") {
+            const Position& at = t.features[i].points[0];
+            const auto models = read_gsmodel_tile(root_, *tile_from_latlon(at.lat, at.lon, int(mlod)));
+            EXPECT_TRUE(std::any_of(models.begin(), models.end(), [&](const GSModel& m) { return m.id.modl == modl; }))
+                << key;
+        } else {
+            EXPECT_EQ(modt, "T");
+            EXPECT_TRUE(find_gtmodel(root_, {"EC030", 0, modl})) << key;
+        }
+    }
+    EXPECT_EQ(heights, (std::map<std::string, double>{
+                           {"Building000001", 15.0}, {"Building000002", 12.0}, {"Tree08", 8.0}, {"Tree16", 16.0}}));
+    EXPECT_FALSE(find_gtmodel(root_, {"EC030", 0, "Tree04"}));
+
+    ASSERT_EQ(run("check " + cdb), 0) << read_text(out());
+    // A point naming a model that is not there.
+    fs::remove_all(root_ / "GTModel");
+    EXPECT_NE(run("check " + cdb), 0);
+    EXPECT_NE(read_text(out()).find("model Tree08 is not in the GTModel library"), std::string::npos)
+        << read_text(out());
+
+    EXPECT_NE(run("vectors " + cdb + buildings + " --model house"), 0);
+    EXPECT_NE(run("vectors " + cdb + s + " --dataset 101 --selector1 2 --facc AL015 --model building"), 0);
+    EXPECT_NE(run("vectors " + cdb + trees + " --model tree --size 5"), 0);
+    EXPECT_NE(run("vectors " + cdb + trees + " --levels-from levels"), 0);  // needs --model
+    EXPECT_NE(run("vectors " + cdb + s + " --dataset 101 --selector1 2 --facc AL013 --model tree"), 0);
 }

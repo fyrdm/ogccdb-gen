@@ -13,9 +13,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # While ogccdb-core is 0.x, a minor release may change its API: 0.5 accepts 0.5.z only.
-find_package(ogccdb-core 0.5 CONFIG REQUIRED)
+find_package(ogccdb-core 0.6 CONFIG REQUIRED)
 
-add_executable(ogccdb-gen src/main.cpp src/vectors.cpp)
+add_executable(ogccdb-gen src/main.cpp src/vectors.cpp src/models.cpp)
 target_link_libraries(ogccdb-gen PRIVATE ogccdb::core)
 target_compile_options(ogccdb-gen PRIVATE
   $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic>
@@ -26,7 +26,8 @@ install(TARGETS ogccdb-gen RUNTIME DESTINATION bin)
 if(OGCCDB_GEN_BUILD_TESTS)
   enable_testing()
   find_package(GTest REQUIRED)
-  add_executable(ogccdb_gen_tests tests/test_cli.cpp)
+  add_executable(ogccdb_gen_tests tests/test_cli.cpp tests/test_models.cpp src/models.cpp)
+  target_include_directories(ogccdb_gen_tests PRIVATE src)
   # GDAL is used directly to build the test rasters.
   target_link_libraries(ogccdb_gen_tests PRIVATE ogccdb::core GDAL::GDAL GTest::gtest_main)
   add_dependencies(ogccdb_gen_tests ogccdb-gen)
