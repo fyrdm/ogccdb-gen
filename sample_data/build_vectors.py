@@ -97,6 +97,8 @@ def gen_args(groups, vectors_gpkg, max_lod, area):
             args += ["--height-from", "height"]
         if g.get("name"):
             args += ["--name-from", "name"]
+        if g.get("model"):
+            args += ["--model", g["model"]]  # 3D models placed by points
     return args + ["--max-lod", max_lod,
                    "--extent", f"{area['west']},{area['south']},{area['east']},{area['north']}"]
 

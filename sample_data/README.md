@@ -57,7 +57,7 @@ default value (see the main README).
 
 `build_vectors.py` adds roads, railways, power lines, rivers and canals, buildings,
 masts, chimneys, wind turbines, trees and forests from an open crowd-sourced street-map
-extract to a CDB store, with `ogccdb-gen vectors`. It cuts the area out of the extract
+extract to a CDB store, with 3D models for buildings and single trees, with `ogccdb-gen vectors`. It cuts the area out of the extract
 once (`out/vectors/area.gpkg`), picks each group with SQL into `out/vectors/vectors.gpkg`,
 and then runs `ogccdb-gen vectors` and `ogccdb-gen check`.
 
@@ -75,7 +75,9 @@ Copy `vectors.template.json` to a file outside the repository and fill in:
   are read with `hstore_get_value(other_tags, 'key')`. `size`, `height` and `name` are SQL
   expressions for the Significant Size in metres (line width, point model size; polygons
   need none), the height (HGT) and the name (LNAM). `dataset`, `selector1`, `facc` and
-  `fsc` say where the group goes in the CDB (see the main README).
+  `fsc` say where the group goes in the CDB (see the main README). `model` (`building`
+  or `tree`) makes 3D models placed by points instead (`--model` in the main README);
+  such groups have no `size`.
 
 The template's feature codes follow the DIGEST FACC 2.1 list; check them against the
 `Feature_Data_Dictionary.xml` of the CDB you work with.
