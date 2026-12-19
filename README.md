@@ -14,6 +14,10 @@ From GeoTIFF/DEM inputs to a CDB store you can check and look at in QGIS, on
 Ubuntu 24.04. ogccdb-core and its QGIS script come from
 [fyrdm/ogccdb-core](https://github.com/fyrdm/ogccdb-core).
 
+No compiler at hand? `scripts/package-linux.sh --core-prefix <ogccdb-core prefix>`
+makes a ready-to-run `.tar.gz` (program, libraries, PROJ/GDAL data, geoid grids)
+for PCs with the same distribution and nothing installed; see its README.txt.
+
 1. Build ogccdb-core and install it to a prefix, then build ogccdb-gen against it:
 
    ```bash
